@@ -10,7 +10,6 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.health.connect.client.PermissionController
 import com.bangunweb.mibandpro.databinding.ActivityMainBinding
-import com.google.android.material.bottomnavigation.BottomNavigationView
 
 class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
@@ -34,7 +33,7 @@ class MainActivity : AppCompatActivity() {
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
 
-        b.bottomNav.setOnItemSelectedListener(BottomNavigationView.OnItemSelectedListener { item ->
+        b.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.nav_home -> show("home") { HomeFragment() }
                 R.id.nav_map -> show("map") { MapNavFragment() }
@@ -42,7 +41,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.nav_tools -> show("tools") { ToolsFragment() }
             }
             true
-        })
+        }
         if (savedInstanceState == null) {
             b.bottomNav.selectedItemId = R.id.nav_home
         }

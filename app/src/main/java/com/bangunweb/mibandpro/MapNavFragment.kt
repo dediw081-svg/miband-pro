@@ -65,7 +65,7 @@ class MapNavFragment : Fragment() {
 
         mv.overlays.add(
             MapEventsOverlay(object : MapEventsReceiver {
-                override fun singlePressUp(p: GeoPoint): Boolean = false
+                override fun singleTapConfirmedHelper(p: GeoPoint): Boolean = false
                 override fun longPressHelper(p: GeoPoint): Boolean {
                     setDest(p, "Titik di peta")
                     Toast.makeText(ctx, "Tujuan dipilih. Tekan Hitung Rute.", Toast.LENGTH_SHORT).show()
@@ -215,7 +215,7 @@ class MapNavFragment : Fragment() {
                             val r = results[i]
                             val p = GeoPoint(r.lat, r.lon)
                             setDest(p, r.name)
-                            map?.controller?.animateTo(p, 16.0)
+                            map?.controller?.animateTo(p, 16.0, 500L)
                             summaryTv.text = "Tujuan: ${r.name}\nTekan Hitung Rute."
                         }
                         .show()
@@ -251,7 +251,7 @@ class MapNavFragment : Fragment() {
                 marker.title = "Lokasi saya"
                 m.overlays.add(marker)
                 meMarker = marker
-                m.controller.animateTo(p, 16.0)
+                m.controller.animateTo(p, 16.0, 500L)
                 m.invalidate()
             }
         }
@@ -363,7 +363,7 @@ class MapNavFragment : Fragment() {
         }
         val all = r.points
         if (all.isNotEmpty()) {
-            m.controller.animateTo(all.first(), 14.5)
+            m.controller.animateTo(all.first(), 14.5, 500L)
         }
         m.invalidate()
     }

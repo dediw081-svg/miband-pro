@@ -9,7 +9,7 @@ import android.util.AttributeSet
 import android.view.View
 
 class StepsChart @JvmOverloads constructor(
-    ctx: Context, attrs: AttributeSet? = null
+    private val ctx: Context, attrs: AttributeSet? = null
 ) : View(ctx, attrs) {
 
     private var data: List<HealthRepo.DaySteps> = emptyList()

@@ -117,7 +117,6 @@ fun Context.progressBar(value: Float, color: Int = R.color.primary): LinearLayou
     val fg = GradientDrawable()
     fg.cornerRadius = dp(5).toFloat()
     fg.setColor(getColor(color))
-    fg.color = getColor(color)
     fill.background = fg
     val rest = View(this)
     rest.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1f - pct, 0.001f))
