@@ -168,9 +168,17 @@ class ToolsFragment : Fragment() {
             setPadding(0, ctx.dp(6), 0, ctx.dp(8))
         })
         wCol.addView(ctx.label(
-            "1. Tekan Simpan file jam (.rpk).\n" +
-                "2. Buka Mi Fitness → Perangkat → Aplikasi jam → Pasang aplikasi pihak ketiga, lalu pilih MiBandPro-watch.rpk di folder Download.\n" +
-                "3. Kembali ke sini, tekan Buka peta di jam.",
+            "Mi Fitness resmi tidak punya menu pasang aplikasi jam. Pasang lewat aplikasi gratis AstroBox:",
+            12f, R.color.text_primary
+        ).apply {
+            setPadding(0, 0, 0, ctx.dp(6))
+        })
+        wCol.addView(ctx.label(
+            "1. Tekan Simpan file jam (.rpk). File tersimpan di Download/MiBandPro-watch.rpk.\n" +
+                "2. Pasang AstroBox dari astrobox.online/downloads (pilih Android), lalu masuk dengan akun Xiaomi Anda.\n" +
+                "3. Di Mi Band 9: Pengaturan → Tentang (atau Perangkat saya) → Sambungkan ke ponsel baru, lalu centang.\n" +
+                "4. Di AstroBox: sambungkan Mi Band 9 → buka kartu Perangkat → Aplikasi cepat (Quick App) → tombol + → pilih file MiBandPro-watch.rpk → Mulai.\n" +
+                "5. Bila Mi Fitness sempat terputus, sambungkan lagi Mi Band 9 di Mi Fitness, lalu tekan Buka peta di jam.",
             12f, R.color.text_primary
         ).apply {
             setPadding(0, 0, 0, ctx.dp(10))
@@ -184,6 +192,14 @@ class ToolsFragment : Fragment() {
         val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         slp.topMargin = ctx.dp(6)
         wCol.addView(saveWatchBtn, slp)
+        val astroBtn = ctx.button("Buka halaman AstroBox", false) { openAstroBoxPage() }
+        val abp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        abp.topMargin = ctx.dp(6)
+        wCol.addView(astroBtn, abp)
+        val stopBtn = ctx.button("Hentikan Mi Fitness sementara", false) { openMiFitnessSettings() }
+        val sbp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        sbp.topMargin = ctx.dp(6)
+        wCol.addView(stopBtn, sbp)
         watchOpenBtn = ctx.button("Buka peta di jam", true) { VelaInterconnect.openWatchApp() }
         val olp2 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         olp2.topMargin = ctx.dp(6)
@@ -194,7 +210,7 @@ class ToolsFragment : Fragment() {
         val (howCard, howCol) = ctx.card("CARA MENAMPILKAN NAVIGASI DI MI BAND 9")
         val steps = listOf(
             "1. Pasang Mi Fitness, sambungkan Mi Band 9, lalu aktifkan \"Notifikasi aplikasi\" dan \"Bangunkan layar\" untuk MiBand Pro.",
-            "2. Di kartu Peta di Mi Band 9, simpan dan pasang aplikasi jam (.rpk), lalu tekan Buka peta di jam.",
+            "2. Di kartu Peta di Mi Band 9, simpan file jam (.rpk) lalu pasang lewat AstroBox (bukan Mi Fitness), kemudian tekan Buka peta di jam.",
             "3. Di tab Peta, cari tujuan atau tahan peta, lalu tekan Hitung Rute.",
             "4. Tekan Mulai Navigasi: HP membuka layar peta navigasi yang mengikuti posisi Anda, dan Mi Band 9 menampilkan peta, garis rute, serta petunjuk belokan.",
             "5. Unduh area peta lebih dulu (tombol Unduh Area) dan biarkan Mi Fitness tetap berjalan agar peta di jam tetap terkirim.",
@@ -266,22 +282,33 @@ class ToolsFragment : Fragment() {
             Toast.makeText(ctx, "Gagal menyimpan file jam. Coba lagi.", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(ctx, "File jam disimpan di folder Download/$name", Toast.LENGTH_LONG).show()
-        openMiFitness(ctx)
+        Toast.makeText(ctx, "File jam disimpan di Download/$name. Pasang lewat AstroBox.", Toast.LENGTH_LONG).show()
     }
 
-    private fun openMiFitness(ctx: android.content.Context) {
+    private fun openAstroBoxPage() {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://astrobox.online/downloads/"))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(requireContext(), "Buka astrobox.online/downloads di browser.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openMiFitnessSettings() {
+        val ctx = requireContext()
         for (pkg in listOf("com.xiaomi.wearable", "com.mi.health")) {
             try {
-                val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+                val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$pkg"))
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ctx.startActivity(intent)
+                Toast.makeText(ctx, "Tekan Hentikan paksa, buka AstroBox untuk memasang file jam, lalu buka Mi Fitness lagi.", Toast.LENGTH_LONG).show()
                 return
             } catch (e: Exception) {
                 // coba paket lain
             }
         }
-        Toast.makeText(ctx, "Buka Mi Fitness manual, lalu pilih file di folder Download.", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, "Buka Pengaturan HP → Aplikasi → Mi Fitness → Hentikan paksa.", Toast.LENGTH_LONG).show()
     }
 
     private fun renderReminder() {

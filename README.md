@@ -14,13 +14,19 @@ Aplikasi Android pendamping Mi Band 9: **peta dan rute langsung di layar jam** (
 
 ## Cara memakai peta di jam (sekali pasang)
 1. Pasang APK `MiBandPro-...apk` dan sambungkan Mi Band 9 di Mi Fitness.
-2. Di aplikasi MiBand Pro, buka tab **Lainnya** → kartu **Peta di Mi Band 9**, tekan **Simpan file jam (.rpk)**. File tersimpan di folder Download.
-3. Mi Fitness terbuka otomatis (atau buka manual) → **Perangkat → Aplikasi jam → Pasang aplikasi pihak ketiga** → pilih `MiBandPro-watch.rpk`.
+2. Di aplikasi MiBand Pro, buka tab **Lainnya** → kartu **Peta di Mi Band 9**, tekan **Simpan file jam (.rpk)**. File tersimpan di folder Download (`MiBandPro-watch.rpk`).
+3. Mi Fitness resmi tidak punya menu pasang aplikasi jam. Pasang file `.rpk` lewat aplikasi gratis **AstroBox** (https://astrobox.online/downloads, pilih Android):
+   - Masuk AstroBox dengan akun Xiaomi yang sama dengan akun Mi Fitness.
+   - Di Mi Band 9: **Pengaturan → Tentang (Perangkat saya) → Sambungkan ke ponsel baru**, lalu centang.
+   - Di AstroBox: sambungkan Mi Band 9 → kartu **Perangkat → Aplikasi cepat (Quick App) → tombol +** → pilih `MiBandPro-watch.rpk` → **Mulai**.
+   - Bila AstroBox gagal tersambung, hentikan paksa Mi Fitness dulu (tombol **Hentikan Mi Fitness sementara** di MiBand Pro), lalu sambungkan ulang Mi Band 9 di Mi Fitness setelah selesai.
+   - Buka AstroBox versi web lewat Chrome juga bisa: https://astrobox.online
+4. Kembali ke MiBand Pro → **Buka peta di jam**, lalu mulai navigasi dari tab Peta.
 4. Kembali ke MiBand Pro → tab **Lainnya**. Bila diminta, tekan **Izinkan akses**, lalu tekan **Buka peta di jam**.
 5. Mulai navigasi seperti biasa (tab **Peta** → Hitung Rute → Mulai Navigasi). Peta di jam ikut bergerak setiap detik.
 
 Catatan:
-- APK dan file `.rpk` ditandatangani dengan kunci yang sama. Bila pernah memasang versi jam lain dengan paket sama, hapus dulu aplikasi jam lama di Mi Fitness.
+- APK dan file `.rpk` ditandatangani dengan kunci yang sama. Versi 1.2.0 ke atas memakai kunci baru, jadi bila HP masih berisi versi 1.1.0 atau lebih lama, **hapus dulu MiBand Pro lama** sebelum memasang versi baru. Hapus juga aplikasi jam lama lewat AstroBox sebelum memasang `.rpk` baru.
 - Peta di jam memakai internet untuk mengunduh gambar peta; area yang sudah diunduh lewat tombol **Unduh Area** (zoom 12–16) tetap bisa dipakai tanpa internet.
 - Jam menampilkan peta saat aplikasi jam dibuka dan navigasi aktif. Mi Fitness harus tetap berjalan di latar belakang.
 
