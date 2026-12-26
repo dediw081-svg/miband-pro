@@ -9,7 +9,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
-data class NavStep(val instruction: String, val lat: Double, val lon: Double)
+data class NavStep(val instruction: String, val lat: Double, val lon: Double, val distanceM: Double = 0.0)
 data class GeoResult(val name: String, val lat: Double, val lon: Double)
 data class RouteResult(
     val points: List<GeoPoint>,
@@ -89,7 +89,8 @@ object Routes {
                 val road = if (name.isNotBlank()) name else ref
                 val type = man.optString("type", "turn")
                 val modifier = man.optString("modifier", "")
-                steps.add(NavStep(instruction(type, modifier, road), lat, lon))
+                val stepDist = s.optDouble("distance", 0.0)
+                steps.add(NavStep(instruction(type, modifier, road), lat, lon, stepDist))
             }
         }
         return RouteResult(points, steps, distance, duration)

@@ -100,7 +100,8 @@ class MapNavFragment : Fragment() {
         ctrlRow.orientation = LinearLayout.HORIZONTAL
         modeBtn = ctx.button("Mode: Mobil") {
             mode = when (mode) {
-                "Mobil" -> "Sepeda"
+                "Mobil" -> "Motor"
+                "Motor" -> "Sepeda"
                 "Sepeda" -> "Jalan"
                 else -> "Mobil"
             }
@@ -298,11 +299,17 @@ class MapNavFragment : Fragment() {
         val ctx = requireContext()
         val target = dest
         if (target == null) {
-            Toast.makeText(ctx, "Pilih tujuan dulu (cari tempat atau tahan peta).", Toast.LENGTH_SHORT).show()
+            if (!loadSavedRoute()) {
+                Toast.makeText(ctx, "Pilih tujuan dulu (cari tempat atau tahan peta).", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         if (!hasInternet()) {
-            Toast.makeText(ctx, "Menghitung rute butuh internet. Peta offline tetap bisa dilihat.", Toast.LENGTH_LONG).show()
+            if (loadSavedRoute()) {
+                Toast.makeText(ctx, "Internet tidak ada. Memakai rute terakhir yang tersimpan.", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(ctx, "Menghitung rute butuh internet. Peta offline tetap bisa dilihat.", Toast.LENGTH_LONG).show()
+            }
             return
         }
         val act = activity as? MainActivity
@@ -321,13 +328,14 @@ class MapNavFragment : Fragment() {
                     activity?.runOnUiThread {
                         if (!isAdded) return@runOnUiThread
                         route = r
+                        Prefs.setLastRoute(ctx, routeToJson(r, target.latitude, target.longitude, destName))
                         drawRoute(r, GeoPoint(startLat, startLon))
                         val km = r.distanceM / 1000.0
                         val mins = (r.durationSec / 60).toInt()
                         val next = r.steps.getOrNull(1)?.instruction ?: r.steps.getOrNull(0)?.instruction ?: ""
                         summaryTv.text = String.format(
                             Locale.US,
-                            "Rute %s: %.1f km • %d mnt\nLangkah pertama: %s\nTekan Mulai Navigasi untuk panduan di Mi Band.",
+                            "Rute %s: %.1f km • %d mnt\nLangkah pertama: %s\nTekan Mulai Navigasi untuk peta langsung dan panduan di Mi Band.",
                             mode, km, mins, next
                         )
                         startBtn.isEnabled = true
@@ -368,6 +376,94 @@ class MapNavFragment : Fragment() {
         m.invalidate()
     }
 
+    private fun routeToJson(r: RouteResult, dLat: Double, dLon: Double, dName: String): String {
+        val steps = JSONArray()
+        r.steps.forEach { s ->
+            steps.put(
+                JSONObject()
+                    .put("instruction", s.instruction)
+                    .put("lat", s.lat)
+                    .put("lon", s.lon)
+                    .put("distance", s.distanceM)
+            )
+        }
+        val pts = JSONArray()
+        r.points.forEach { p ->
+            pts.put(JSONObject().put("lat", p.latitude).put("lon", p.longitude))
+        }
+        return JSONObject()
+            .put("steps", steps)
+            .put("points", pts)
+            .put("distance", r.distanceM)
+            .put("duration", r.durationSec)
+            .put("mode", mode)
+            .put("destLat", dLat)
+            .put("destLon", dLon)
+            .put("destName", dName)
+            .toString()
+    }
+
+    private fun loadSavedRoute(): Boolean {
+        val ctx = requireContext()
+        val raw = Prefs.lastRoute(ctx)
+        if (raw.isBlank()) return false
+        return try {
+            val o = JSONObject(raw)
+            val stepsArr = o.optJSONArray("steps") ?: JSONArray()
+            val st = mutableListOf<NavStep>()
+            for (i in 0 until stepsArr.length()) {
+                val so = stepsArr.getJSONObject(i)
+                st.add(
+                    NavStep(
+                        so.optString("instruction"),
+                        so.optDouble("lat", 0.0),
+                        so.optDouble("lon", 0.0),
+                        so.optDouble("distance", 0.0)
+                    )
+                )
+            }
+            val ptsArr = o.optJSONArray("points") ?: JSONArray()
+            val pts = mutableListOf<GeoPoint>()
+            for (i in 0 until ptsArr.length()) {
+                val po = ptsArr.getJSONObject(i)
+                pts.add(GeoPoint(po.optDouble("lat", 0.0), po.optDouble("lon", 0.0)))
+            }
+            if (st.isEmpty() || pts.size < 2) return false
+            val r = RouteResult(pts, st, o.optDouble("distance", 0.0), o.optDouble("duration", 0.0))
+            route = r
+            mode = o.optString("mode", mode)
+            modeBtn.text = "Mode: $mode"
+            val dLat = o.optDouble("destLat", 0.0)
+            val dLon = o.optDouble("destLon", 0.0)
+            val dName = o.optString("destName", "Tujuan")
+            if (dLat != 0.0 || dLon != 0.0) {
+                dest = GeoPoint(dLat, dLon)
+                destName = dName
+                map?.let { m ->
+                    destMarker?.let { m.overlays.remove(it) }
+                    val marker = Marker(m)
+                    marker.position = GeoPoint(dLat, dLon)
+                    marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    marker.title = dName
+                    m.overlays.add(marker)
+                    destMarker = marker
+                }
+            }
+            drawRoute(r, r.points.first())
+            startBtn.isEnabled = true
+            val km = r.distanceM / 1000.0
+            val mins = (r.durationSec / 60).toInt()
+            summaryTv.text = String.format(
+                Locale.US,
+                "Rute tersimpan (offline): %.1f km • %d mnt\nKe %s\nTekan Mulai Navigasi.",
+                km, mins, destName
+            )
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun startNavigation() {
         val r = route ?: return
         val ctx = requireContext()
@@ -377,20 +473,27 @@ class MapNavFragment : Fragment() {
             o.put("instruction", s.instruction)
             o.put("lat", s.lat)
             o.put("lon", s.lon)
+            o.put("distance", s.distanceM)
             steps.put(o)
         }
         val pts = JSONArray()
         r.points.forEach { p ->
             pts.put(JSONObject().put("lat", p.latitude).put("lon", p.longitude))
         }
+        val dLat = dest?.latitude ?: 0.0
+        val dLon = dest?.longitude ?: 0.0
+        Prefs.setLastRoute(ctx, routeToJson(r, dLat, dLon, destName))
         val i = Intent(ctx, NavigationService::class.java)
         i.putExtra("steps", steps.toString())
         i.putExtra("points", pts.toString())
         i.putExtra("distance", r.distanceM)
+        i.putExtra("duration", r.durationSec)
         i.putExtra("mode", mode)
+        i.putExtra("destLat", dLat)
+        i.putExtra("destLon", dLon)
         ContextCompat.startForegroundService(ctx, i)
-        Toast.makeText(ctx, "Navigasi dimulai. Petunjuk belokan dikirim sebagai notifikasi ke Mi Band.", Toast.LENGTH_LONG).show()
-        activity?.moveTaskToBack(true)
+        Toast.makeText(ctx, "Navigasi dimulai. Panduan belokan tampil di Mi Band.", Toast.LENGTH_LONG).show()
+        startActivity(Intent(ctx, NavActivity::class.java))
     }
 
     override fun onResume() {

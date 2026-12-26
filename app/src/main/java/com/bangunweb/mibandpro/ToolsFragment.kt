@@ -155,11 +155,12 @@ class ToolsFragment : Fragment() {
         // How to
         val (howCard, howCol) = ctx.card("CARA MENAMPILKAN NAVIGASI DI MI BAND 9")
         val steps = listOf(
-            "1. Pasang Mi Fitness, sambungkan Mi Band 9, lalu aktifkan \"Notifikasi aplikasi\" untuk MiBand Pro.",
+            "1. Pasang Mi Fitness, sambungkan Mi Band 9, lalu aktifkan \"Notifikasi aplikasi\" dan \"Bangunkan layar\" untuk MiBand Pro.",
             "2. Di tab Peta, cari tujuan atau tahan peta, lalu tekan Hitung Rute.",
-            "3. Tekan Mulai Navigasi. Petunjuk belokan (panah, nama jalan, jarak) tampil sebagai notifikasi di Mi Band.",
-            "4. Unduh area peta dulu bila ingin memakai peta tanpa internet (tombol Unduh Area).",
-            "5. Untuk data langkah, tidur, dan detak jantung: aktifkan sinkron Health Connect di Mi Fitness."
+            "3. Tekan Mulai Navigasi: HP membuka layar peta navigasi yang mengikuti posisi Anda, lengkap dengan panah belokan, sisa jarak, dan perkiraan tiba.",
+            "4. Di Mi Band 9 muncul petunjuk belokan (nama jalan, jarak, laluan berikutnya) dan jam bergetar setiap ada belokan baru.",
+            "5. Unduh area peta lebih dulu (tombol Unduh Area). Rute terakhir juga tersimpan sehingga bisa dipakai tanpa internet.",
+            "6. Untuk data langkah, tidur, dan detak jantung: aktifkan sinkron Health Connect di Mi Fitness."
         )
         steps.forEach { s ->
             howCol.addView(ctx.label(s, 13f, R.color.text_primary).apply {

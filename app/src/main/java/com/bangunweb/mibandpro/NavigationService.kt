@@ -8,22 +8,42 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationManagerCompat
 import org.json.JSONArray
+import org.osmdroid.util.GeoPoint
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class NavigationService : Service(), TextToSpeech.OnInitListener {
     private lateinit var lm: LocationManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var steps: List<NavStep> = emptyList()
+    private var points: List<GeoPoint> = emptyList()
     private var targetIdx = 1
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var arrived = false
     private var started = false
     private var lastNotify = 0L
+    private var lastSummary = 0L
     private var mode = "Mobil"
+    private var destLat = 0.0
+    private var destLon = 0.0
+    private var totalDist = 0.0
+    private var totalDur = 0.0
+    private var alertSeq = 0
+    private var currentAlertId = 0
+    private var postedAlertForIdx = -1
+    private var offRouteSince = 0L
+    private var lastRerouteAttempt = 0L
+    private var rerouting = false
+    private var offRouteFlag = false
     private val spokenTargets = mutableSetOf<Int>()
 
     private val listener = object : LocationListener {
@@ -56,9 +76,17 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun stopPi(): PendingIntent {
+        return PendingIntent.getService(
+            this, 10,
+            Intent(this, NavigationService::class.java).setAction("STOP"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
-            stopSelf()
+            stopNavigation()
             return START_NOT_STICKY
         }
         if (intent == null) {
@@ -66,22 +94,46 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
             return START_NOT_STICKY
         }
         steps = parseSteps(intent.getStringExtra("steps") ?: "[]")
+        points = parsePoints(intent.getStringExtra("points") ?: "[]")
+        totalDist = intent.getDoubleExtra("distance", 0.0)
+        totalDur = intent.getDoubleExtra("duration", 0.0)
         mode = intent.getStringExtra("mode") ?: "Mobil"
+        destLat = intent.getDoubleExtra("destLat", 0.0)
+        destLon = intent.getDoubleExtra("destLon", 0.0)
+        if (totalDist <= 0.0) totalDist = steps.sumOf { it.distanceM }
         targetIdx = 1
         arrived = false
+        offRouteSince = 0L
+        offRouteFlag = false
+        rerouting = false
+        currentAlertId = 0
+        postedAlertForIdx = -1
         spokenTargets.clear()
-        val stopPi = PendingIntent.getService(
-            this, 10,
-            Intent(this, NavigationService::class.java).setAction("STOP"),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val startText = if (steps.isNotEmpty()) "${steps[0].instruction} • ${fmtDist(totalDist)}" else "Menyiapkan rute..."
         startForeground(
             NOTIF_ID,
-            Notif.navNotification(this, "Navigasi aktif", "Menunggu sinyal GPS...", stopPi)
+            Notif.navNotification(this, "Navigasi aktif", startText, stopPi())
+        )
+        NavState.update(
+            NavUiState(
+                active = true,
+                instruction = steps.getOrNull(1)?.instruction ?: steps.getOrNull(0)?.instruction.orEmpty(),
+                distToTurnM = 0f,
+                nextInstruction = steps.getOrNull(2)?.instruction.orEmpty(),
+                remainingM = totalDist,
+                remainingSec = totalDur,
+                mode = mode,
+                steps = steps,
+                targetIdx = targetIdx,
+                points = points.map { it.latitude to it.longitude }
+            )
         )
         if (!started) {
             started = true
             startUpdates()
+        } else {
+            val last = LocationHelper.lastLocation(this)
+            if (last != null) handleLocation(last)
         }
         return START_NOT_STICKY
     }
@@ -94,11 +146,26 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
                 val o = arr.getJSONObject(i)
                 out.add(
                     NavStep(
-                        o.optString("instruction", "Lanjut lurus"),
-                        o.optDouble("lat", 0.0),
-                        o.optDouble("lon", 0.0)
+                        instruction = o.optString("instruction", "Lanjut lurus"),
+                        lat = o.optDouble("lat", 0.0),
+                        lon = o.optDouble("lon", 0.0),
+                        distanceM = o.optDouble("distance", 0.0)
                     )
                 )
+            }
+        } catch (e: Exception) {
+            // ignore
+        }
+        return out
+    }
+
+    private fun parsePoints(json: String): List<GeoPoint> {
+        val out = mutableListOf<GeoPoint>()
+        try {
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(GeoPoint(o.optDouble("lat", 0.0), o.optDouble("lon", 0.0)))
             }
         } catch (e: Exception) {
             // ignore
@@ -126,60 +193,201 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         if (last != null) handleLocation(last)
     }
 
-    private fun targetLocation(s: NavStep): Location {
+    private fun stepLocation(s: NavStep): Location {
         return Location("step").apply {
             latitude = s.lat
             longitude = s.lon
         }
     }
 
+    private fun fmtDist(m: Double): String {
+        return if (m >= 1000.0) String.format(Locale.US, "%.1f km", m / 1000.0) else "${m.toInt()} m"
+    }
+
+    private fun fmtDistShort(m: Float): String {
+        return if (m >= 1000f) String.format(Locale.US, "%.1f km", m / 1000f) else "${m.toInt()} m"
+    }
+
     private fun handleLocation(loc: Location) {
         if (arrived || steps.isEmpty()) return
         // advance past reached maneuvers
         while (targetIdx < steps.size) {
-            val dist = loc.distanceTo(targetLocation(steps[targetIdx]))
+            val dist = loc.distanceTo(stepLocation(steps[targetIdx]))
             if (dist < 28f) {
                 targetIdx++
             } else {
                 break
             }
         }
-        val stopPi = PendingIntent.getService(
-            this, 10,
-            Intent(this, NavigationService::class.java).setAction("STOP"),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
         if (targetIdx >= steps.size) {
-            arrived = true
-            val done = Notif.navNotification(this, "Tiba di tujuan", "Perjalanan selesai. Hati-hati saat memarkir kendaraan.", stopPi)
-            NotificationManagerCompat.from(this).notify(NOTIF_ID, done)
-            speak("Anda telah tiba di tujuan.")
-            try {
-                lm.removeUpdates(listener)
-            } catch (e: Exception) {
-                // ignore
-            }
-            stopForeground(STOP_FOREGROUND_DETACH)
-            stopSelf()
+            arrive()
             return
         }
         val target = steps[targetIdx]
-        val dist = loc.distanceTo(targetLocation(target))
-        val arrow = Routes.arrowFor(target.instruction)
-        val distText = if (dist >= 1000f) String.format(Locale.US, "%.1f km", dist / 1000f) else "${dist.toInt()} m"
-        val nextText = steps.getOrNull(targetIdx + 1)?.let { "Lalu: ${it.instruction}" } ?: ""
-        val title = "$arrow ${target.instruction}"
-        val cleanText = "$distText" + if (nextText.isNotEmpty()) "\n$nextText" else ""
+        val dist = loc.distanceTo(stepLocation(target))
 
+        // sisa jarak = jarak ke belokan berikutnya + total langkah setelahnya
+        var rest = 0.0
+        for (i in targetIdx until steps.size) rest += steps[i].distanceM
+        val remaining = (dist + rest).coerceAtMost(if (totalDist > 0) totalDist else Double.MAX_VALUE)
+        val frac = if (totalDist > 0) ((totalDist - remaining) / totalDist).coerceIn(0.0, 1.0) else 0.0
+        val remainingSec = (totalDur * (1.0 - frac)).coerceAtLeast(0.0)
+        val speedKmh = if (loc.hasSpeed()) loc.speed * 3.6f else 0f
+        val nextInstruction = steps.getOrNull(targetIdx + 1)?.instruction ?: ""
+
+        // deteksi keluar rute
+        val offDist = distanceToRoute(loc.latitude, loc.longitude, points)
         val now = System.currentTimeMillis()
-        if (now - lastNotify > 900) {
-            lastNotify = now
-            val n = Notif.navNotification(this, title, cleanText, stopPi)
-            NotificationManagerCompat.from(this).notify(NOTIF_ID, n)
+        if (points.size > 1 && offDist > 80.0) {
+            if (offRouteSince == 0L) offRouteSince = now
+            offRouteFlag = true
+            if (now - offRouteSince > 7000 && now - lastRerouteAttempt > 12000 && !rerouting && destLat != 0.0) {
+                reroute(loc)
+            }
+        } else {
+            offRouteSince = 0L
+            offRouteFlag = false
         }
+
+        // ==== Notifikasi Mi Band ====
+        val stop = stopPi()
+        val distText = fmtDist(dist.toDouble())
+        val body = if (nextInstruction.isNotEmpty()) "$distText • lalu: $nextInstruction" else distText
+
+        // Alert belokan baru (ID baru = Mi Band bergetar)
+        if (postedAlertForIdx != targetIdx && (dist <= 350f || targetIdx == 1)) {
+            if (currentAlertId != 0) NotificationManagerCompat.from(this).cancel(currentAlertId)
+            alertSeq++
+            currentAlertId = ALERT_BASE + (alertSeq % 60)
+            postedAlertForIdx = targetIdx
+            NotificationManagerCompat.from(this).notify(
+                currentAlertId,
+                Notif.turnAlert(this, target.instruction, body, stop, silentUpdate = false)
+            )
+            lastNotify = now
+        } else if (postedAlertForIdx == targetIdx && now - lastNotify > 900) {
+            lastNotify = now
+            NotificationManagerCompat.from(this).notify(
+                currentAlertId,
+                Notif.turnAlert(this, target.instruction, body, stop, silentUpdate = true)
+            )
+        }
+
+        // Ringkasan navigasi yang berjalan
+        if (now - lastSummary > 2000) {
+            lastSummary = now
+            val eta = SimpleDateFormat("HH:mm", Locale.US).format(Date(now + (remainingSec * 1000).toLong()))
+            val summary = "Sisa ${fmtDist(remaining)} • ETA $eta" + (if (offRouteFlag) " • di luar rute" else "")
+            NotificationManagerCompat.from(this).notify(
+                NOTIF_ID,
+                Notif.navNotification(this, "Navigasi aktif • ${target.instruction}", summary, stop)
+            )
+        }
+
+        // Suara
         if (dist < 180f && spokenTargets.add(targetIdx)) {
             speak("${target.instruction}. $distText.")
         }
+
+        NavState.update(
+            NavUiState(
+                active = true,
+                arrived = false,
+                instruction = target.instruction,
+                distToTurnM = dist,
+                nextInstruction = nextInstruction,
+                remainingM = remaining,
+                remainingSec = remainingSec,
+                speedKmh = speedKmh,
+                lat = loc.latitude,
+                lon = loc.longitude,
+                offRoute = offRouteFlag,
+                mode = mode,
+                steps = steps,
+                targetIdx = targetIdx,
+                points = points.map { it.latitude to it.longitude }
+            )
+        )
+    }
+
+    private fun reroute(loc: Location) {
+        rerouting = true
+        lastRerouteAttempt = System.currentTimeMillis()
+        val fLat = loc.latitude
+        val fLon = loc.longitude
+        val dLat = destLat
+        val dLon = destLon
+        val m = mode
+        Thread {
+            try {
+                val r = Routes.route(fLat, fLon, dLat, dLon, m)
+                mainHandler.post {
+                    if (r.steps.isNotEmpty()) {
+                        steps = r.steps
+                        points = r.points
+                        totalDist = r.distanceM
+                        totalDur = r.durationSec
+                        targetIdx = 1
+                        postedAlertForIdx = -1
+                        offRouteSince = 0L
+                        offRouteFlag = false
+                        spokenTargets.clear()
+                        speak("Rute disusun ulang")
+                        val last = LocationHelper.lastLocation(this)
+                        if (last != null) handleLocation(last)
+                    }
+                    rerouting = false
+                }
+            } catch (e: Exception) {
+                mainHandler.post { rerouting = false }
+            }
+        }.start()
+    }
+
+    private fun arrive() {
+        arrived = true
+        val stop = stopPi()
+        if (currentAlertId != 0) NotificationManagerCompat.from(this).cancel(currentAlertId)
+        alertSeq++
+        val alertId = ALERT_BASE + (alertSeq % 60)
+        NotificationManagerCompat.from(this).notify(
+            alertId,
+            Notif.turnAlert(this, "Tiba di tujuan", "Perjalanan selesai. Hati-hati saat memarkir kendaraan.", stop, silentUpdate = false)
+        )
+        speak("Anda telah tiba di tujuan.")
+        NavState.update(
+            NavUiState(
+                active = false,
+                arrived = true,
+                instruction = "Tiba di tujuan",
+                remainingM = 0.0,
+                remainingSec = 0.0,
+                mode = mode
+            )
+        )
+        try {
+            lm.removeUpdates(listener)
+        } catch (e: Exception) {
+            // ignore
+        }
+        NotificationManagerCompat.from(this).cancel(NOTIF_ID)
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf()
+    }
+
+    private fun stopNavigation() {
+        try {
+            lm.removeUpdates(listener)
+        } catch (e: Exception) {
+            // ignore
+        }
+        if (currentAlertId != 0) NotificationManagerCompat.from(this).cancel(currentAlertId)
+        NotificationManagerCompat.from(this).cancel(NOTIF_ID)
+        NavState.update(
+            NavUiState(active = false, arrived = false, mode = mode)
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun speak(text: String) {
@@ -192,6 +400,7 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        started = false
         try {
             lm.removeUpdates(listener)
         } catch (e: Exception) {
@@ -208,5 +417,34 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val NOTIF_ID = 4201
+        const val ALERT_BASE = 4300
+
+        private fun distanceToSegment(lat: Double, lon: Double, aLat: Double, aLon: Double, bLat: Double, bLon: Double): Double {
+            val kx = Math.cos(Math.toRadians(lat)) * 111320.0
+            val ky = 110540.0
+            val ax = (aLon - lon) * kx
+            val ay = (aLat - lat) * ky
+            val bx = (bLon - lon) * kx
+            val by = (bLat - lat) * ky
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 == 0.0) 0.0 else ((-ax * dx - ay * dy) / len2).coerceIn(0.0, 1.0)
+            val px = ax + dx * t
+            val py = ay + dy * t
+            return Math.hypot(px, py)
+        }
+
+        private fun distanceToRoute(lat: Double, lon: Double, pts: List<GeoPoint>): Double {
+            if (pts.size < 2) return 0.0
+            var best = Double.MAX_VALUE
+            var i = 0
+            while (i < pts.size - 1) {
+                val d = distanceToSegment(lat, lon, pts[i].latitude, pts[i].longitude, pts[i + 1].latitude, pts[i + 1].longitude)
+                if (d < best) best = d
+                i++
+            }
+            return best
+        }
     }
 }

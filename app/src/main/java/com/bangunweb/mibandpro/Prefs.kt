@@ -44,6 +44,9 @@ object Prefs {
     fun works(ctx: Context): String = sp(ctx).getString("local_works", "[]") ?: "[]"
     fun setWorks(ctx: Context, json: String) = sp(ctx).edit().putString("local_works", json).apply()
 
+    fun lastRoute(ctx: Context): String = sp(ctx).getString("last_route", "") ?: ""
+    fun setLastRoute(ctx: Context, v: String) = sp(ctx).edit().putString("last_route", v).apply()
+
     fun lastSleepNote(ctx: Context): String = sp(ctx).getString("sleep_note", "") ?: ""
     fun setSleepNote(ctx: Context, v: String) = sp(ctx).edit().putString("sleep_note", v).apply()
 }

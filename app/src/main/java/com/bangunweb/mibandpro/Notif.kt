@@ -8,11 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
 object Notif {
     const val CH_BAND = "band"
     const val CH_NAV = "nav"
     const val CH_REC = "rec"
+    const val CH_TURN = "turn"
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -23,10 +25,19 @@ object Notif {
                 }
             )
             nm.createNotificationChannel(
-                NotificationChannel(CH_NAV, "Navigasi", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Petunjuk belokan saat navigasi aktif"
+                NotificationChannel(CH_NAV, "Navigasi aktif", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Status navigasi yang sedang berjalan"
                     setSound(null, null)
                     enableVibration(false)
+                }
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CH_TURN, "Petunjuk belokan", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Petunjuk belokan yang tampil di Mi Band dan bergetar"
+                    setSound(null, null)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 450, 180, 450)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             )
             nm.createNotificationChannel(
@@ -36,6 +47,14 @@ object Notif {
                 }
             )
         }
+    }
+
+    fun navIntent(ctx: Context): PendingIntent {
+        return PendingIntent.getActivity(
+            ctx, 11,
+            Intent(ctx, NavActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     fun postBandNotification(ctx: Context, id: Int, title: String, text: String) {
@@ -53,8 +72,7 @@ object Notif {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(id, n)
+        NotificationManagerCompat.from(ctx).notify(id, n)
     }
 
     fun navNotification(ctx: Context, title: String, text: String, stopIntent: PendingIntent?): Notification {
@@ -70,6 +88,26 @@ object Notif {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(navIntent(ctx))
+        if (stopIntent != null) {
+            b.addAction(0, "Hentikan", stopIntent)
+        }
+        return b.build()
+    }
+
+    fun turnAlert(ctx: Context, title: String, text: String, stopIntent: PendingIntent?, silentUpdate: Boolean): Notification {
+        ensureChannels(ctx)
+        val b = NotificationCompat.Builder(ctx, CH_TURN)
+            .setSmallIcon(android.R.drawable.ic_menu_directions)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(silentUpdate)
+            .setContentIntent(navIntent(ctx))
         if (stopIntent != null) {
             b.addAction(0, "Hentikan", stopIntent)
         }
