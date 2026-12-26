@@ -15,6 +15,9 @@ import org.osmdroid.util.MapTileIndex
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
@@ -28,6 +31,7 @@ import kotlin.math.tan
 class WatchMapRenderer {
     private val tileMemory = LruCache<Long, Bitmap>(48)
     private val tileMisses = LruCache<Long, Long>(96)
+    private val tilePool = Executors.newFixedThreadPool(4)
     private val cacheWriter: SqlTileWriter? by lazy {
         try {
             SqlTileWriter()
@@ -67,6 +71,8 @@ class WatchMapRenderer {
     private val path = Path()
     private val rect = RectF()
 
+    private data class TileRef(val idx: Long, val sx: Float, val sy: Float)
+
     fun render(state: NavUiState): ByteArray? {
         val w = 192
         val h = 490
@@ -83,7 +89,8 @@ class WatchMapRenderer {
         val canvas = Canvas(bmp)
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), background)
 
-        val deadline = System.currentTimeMillis() + 3200L
+        val refs = ArrayList<TileRef>(8)
+        val seen = HashSet<Long>()
         val tx0 = floor(left / 256.0).toInt()
         val tx1 = floor((left + w) / 256.0).toInt()
         val ty0 = floor(top / 256.0).toInt()
@@ -97,15 +104,64 @@ class WatchMapRenderer {
                 } catch (e: Throwable) {
                     continue
                 }
-                val tile = loadTile(zoom, wx, ty, idx, deadline) ?: continue
-                val sx = (tx * 256.0 - left).toFloat()
-                val sy = (ty * 256.0 - top).toFloat()
-                rect.set(sx, sy, sx + 256f, sy + 256f)
-                try {
-                    canvas.drawBitmap(tile, null, rect, tilePaint)
-                } catch (e: Throwable) {
-                    // abaikan ubin rusak
+                if (!seen.add(idx)) continue
+                refs.add(
+                    TileRef(
+                        idx,
+                        (tx * 256.0 - left).toFloat(),
+                        (ty * 256.0 - top).toFloat()
+                    )
+                )
+            }
+        }
+
+        // Ubin dari memori / cache offline lebih dulu, sisanya diunduh bersamaan.
+        val ready = HashMap<Long, Bitmap>()
+        val needNet = ArrayList<TileRef>()
+        val now = System.currentTimeMillis()
+        for (r in refs) {
+            val mem = tileMemory.get(r.idx)
+            if (mem != null) {
+                ready[r.idx] = mem
+                continue
+            }
+            val cached = readCache(r.idx)
+            if (cached != null) {
+                tileMemory.put(r.idx, cached)
+                ready[r.idx] = cached
+                continue
+            }
+            val missAt = tileMisses.get(r.idx)
+            if (missAt == null || now - missAt > 30000L) needNet.add(r)
+        }
+        if (needNet.isNotEmpty()) {
+            val futures = needNet.map { r -> Pair(r.idx, tilePool.submit(Callable { fetchTile(r.idx) })) }
+            val waitUntil = System.currentTimeMillis() + 2200L
+            for ((idx, f) in futures) {
+                val remain = waitUntil - System.currentTimeMillis()
+                val tile = if (remain > 0) {
+                    try {
+                        f.get(remain, TimeUnit.MILLISECONDS)
+                    } catch (e: Throwable) {
+                        null
+                    }
+                } else null
+                if (tile != null) {
+                    tileMemory.put(idx, tile)
+                    ready[idx] = tile
+                } else {
+                    f.cancel(true)
+                    tileMisses.put(idx, System.currentTimeMillis())
                 }
+            }
+        }
+        for (r in refs) {
+            val tile = ready[r.idx] ?: continue
+            rect.set(r.sx, r.sy, r.sx + 256f, r.sy + 256f)
+            try {
+                canvas.drawBitmap(tile, null, rect, tilePaint)
+            } catch (e: Throwable) {
+                // abaikan ubin rusak
             }
         }
 
@@ -162,36 +218,24 @@ class WatchMapRenderer {
         }
     }
 
-    private fun loadTile(z: Int, x: Int, y: Int, idx: Long, deadline: Long): Bitmap? {
-        tileMemory.get(idx)?.let { return it }
-
-        var bmp: Bitmap? = null
-        val writer = cacheWriter
-        if (writer != null) {
-            try {
-                val d = writer.loadTile(TileSourceFactory.MAPNIK, idx)
-                if (d is BitmapDrawable) {
-                    bmp = d.bitmap
-                } else if (d != null) {
+    private fun readCache(idx: Long): Bitmap? {
+        val writer = cacheWriter ?: return null
+        return try {
+            val d = writer.loadTile(TileSourceFactory.MAPNIK, idx)
+            when {
+                d is BitmapDrawable -> d.bitmap
+                d != null -> {
                     val b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
                     val c = Canvas(b)
                     d.setBounds(0, 0, 256, 256)
                     d.draw(c)
-                    bmp = b
+                    b
                 }
-            } catch (e: Throwable) {
-                // cache rusak / belum siap: lanjut ke internet
+                else -> null
             }
+        } catch (e: Throwable) {
+            null
         }
-        if (bmp == null && System.currentTimeMillis() < deadline) {
-            val missAt = tileMisses.get(idx)
-            if (missAt == null || System.currentTimeMillis() - missAt > 30000L) {
-                bmp = fetchTile(idx)
-                if (bmp == null) tileMisses.put(idx, System.currentTimeMillis())
-            }
-        }
-        if (bmp != null) tileMemory.put(idx, bmp)
-        return bmp
     }
 
     private fun fetchTile(idx: Long): Bitmap? {
@@ -199,8 +243,8 @@ class WatchMapRenderer {
         return try {
             val url = TileSourceFactory.MAPNIK.getTileURLString(idx)
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2200
-                readTimeout = 2500
+                connectTimeout = 1500
+                readTimeout = 1800
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "MiBandPro/1.2 (com.bangunweb.mibandpro)")
             }

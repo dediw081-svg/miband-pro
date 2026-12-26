@@ -1,6 +1,6 @@
 {
   "name": "mibandpro-watchapp",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "private": true,
   "description": "Aplikasi jam MiBand Pro: menampilkan peta dan panduan belokan di Mi Band 9",
   "scripts": {

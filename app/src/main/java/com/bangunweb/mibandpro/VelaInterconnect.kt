@@ -86,7 +86,21 @@ object VelaInterconnect {
                     if (frameBusy && obj.optInt("id", -1) == frameId) finishFrame(true)
                 }
                 "ferr" -> {
-                    if (frameBusy && obj.optInt("id", -1) == frameId) finishFrame(false)
+                    if (frameBusy && obj.optInt("id", -1) == frameId) {
+                        val err = obj.optString("err", "?")
+                        val info = when (err) {
+                            "decode" -> "gambar peta rusak"
+                            "empty" -> "gambar peta kosong"
+                            "busy" -> "jam masih menulis gambar"
+                            "write" -> "jam gagal menyimpan gambar"
+                            "cachewrite" -> "jam gagal menyimpan gambar"
+                            "show" -> "jam gagal menampilkan gambar"
+                            else -> err
+                        }
+                        statusMessage = "Peta belum tampil di jam ($info). Pastikan aplikasi jam versi terbaru."
+                        emit()
+                        finishFrame(false)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -353,6 +367,7 @@ object VelaInterconnect {
             o.put("arr", if (s.arrived) 1 else 0)
             o.put("dist", fmtDist(s.distToTurnM.toDouble()))
             o.put("ins", s.instruction.ifBlank { "Lanjut lurus" })
+            o.put("dir", Routes.dirFor(s.instruction))
             o.put("next", s.nextInstruction)
             o.put("rem", fmtDist(s.remainingM))
             o.put("eta", eta)

@@ -22,6 +22,7 @@
     </div>
 
     <div class="topcard" if="{{ navOn }}">
+      <image class="turnarrow" src="{{ arrowSrc }}"></image>
       <text class="dist {{ distClass }}">{{ distText }}</text>
       <text class="instr">{{ instrText }}</text>
       <text class="sub">{{ subText }}</text>
@@ -49,6 +50,34 @@ const CACHE_DIR = 'internal://cache/'
 const SHOW_TIMEOUT_MS = 3500
 const HELLO_MS = 2000
 
+const ARROWS = {
+  straight: '/common/arrows/straight.png',
+  slight_left: '/common/arrows/slight_left.png',
+  slight_right: '/common/arrows/slight_right.png',
+  left: '/common/arrows/left.png',
+  right: '/common/arrows/right.png',
+  sharp_left: '/common/arrows/sharp_left.png',
+  sharp_right: '/common/arrows/sharp_right.png',
+  uturn: '/common/arrows/uturn.png',
+  roundabout: '/common/arrows/roundabout.png',
+  arrive: '/common/arrows/arrive.png'
+}
+
+function guessDir(text) {
+  const s = String(text || '').toLowerCase()
+  if (s.indexOf('tiba') >= 0) return 'arrive'
+  if (s.indexOf('putar balik') >= 0) return 'uturn'
+  if (s.indexOf('bundaran') >= 0) return 'roundabout'
+  if (s.indexOf('tajam kiri') >= 0) return 'sharp_left'
+  if (s.indexOf('tajam kanan') >= 0) return 'sharp_right'
+  const slight = s.indexOf('agak') >= 0 || s.indexOf('sedikit') >= 0
+  if (slight && s.indexOf('kiri') >= 0) return 'slight_left'
+  if (slight && s.indexOf('kanan') >= 0) return 'slight_right'
+  if (s.indexOf('kiri') >= 0) return 'left'
+  if (s.indexOf('kanan') >= 0) return 'right'
+  return 'straight'
+}
+
 function errText(data, code) {
   let d = ''
   try {
@@ -67,6 +96,7 @@ export default {
     shownUri: '',
     distText: '...',
     instrText: 'Lanjut lurus',
+    arrowSrc: '/common/arrows/straight.png',
     subText: '',
     remText: '...',
     etaText: '--:--',
@@ -279,6 +309,8 @@ export default {
     this.arrived = false
     this.distText = typeof m.dist === 'string' && m.dist ? m.dist : '...'
     this.instrText = typeof m.ins === 'string' && m.ins ? m.ins : 'Lanjut lurus'
+    const dir = typeof m.dir === 'string' && m.dir ? m.dir : guessDir(this.instrText)
+    this.arrowSrc = ARROWS[dir] || ARROWS.straight
     if (m.off) this.subText = 'Di luar rute, menyusun ulang...'
     else if (typeof m.next === 'string' && m.next) this.subText = 'Lalu: ' + m.next
     else this.subText = ''
@@ -643,19 +675,27 @@ export default {
   left: 0px;
   top: 0px;
   width: 192px;
-  height: 108px;
+  height: 140px;
   background-color: #05070b;
+}
+
+.turnarrow {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  width: 64px;
+  height: 64px;
 }
 
 .dist {
   position: absolute;
-  left: 0px;
-  top: 5px;
-  width: 192px;
-  height: 36px;
+  left: 78px;
+  top: 16px;
+  width: 102px;
+  height: 40px;
   font-size: 30px;
-  line-height: 36px;
-  text-align: center;
+  line-height: 40px;
+  text-align: right;
   lines: 1;
 }
 
@@ -670,10 +710,10 @@ export default {
 .instr {
   position: absolute;
   left: 8px;
-  top: 43px;
+  top: 80px;
   width: 176px;
-  height: 40px;
-  font-size: 15px;
+  height: 38px;
+  font-size: 16px;
   line-height: 19px;
   color: #ffffff;
   text-align: center;
@@ -684,7 +724,7 @@ export default {
 .sub {
   position: absolute;
   left: 8px;
-  top: 85px;
+  top: 119px;
   width: 176px;
   height: 16px;
   font-size: 12px;

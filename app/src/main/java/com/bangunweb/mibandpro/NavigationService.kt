@@ -201,7 +201,7 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         lastWatchKey = ""
         lastTurnKey = ""
         VelaInterconnect.clearPendingFrames()
-        val startText = if (steps.isNotEmpty()) "${steps[0].instruction} • ${fmtDist(totalDist)}" else "Menyiapkan rute..."
+        val startText = if (steps.isNotEmpty()) "${Routes.arrowFor(steps[0].instruction)} ${steps[0].instruction} • ${fmtDist(totalDist)}" else "Menyiapkan rute..."
         startForeground(
             NOTIF_ID,
             Notif.navNotification(this, "Navigasi aktif", startText, stopPi())
@@ -345,6 +345,7 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         val stop = stopPi()
         val distText = fmtDist(dist.toDouble())
         val body = if (nextInstruction.isNotEmpty()) "$distText • lalu: $nextInstruction" else distText
+        val turnTitle = "${Routes.arrowFor(target.instruction)} ${target.instruction}"
 
         // Alert belokan baru (ID baru = Mi Band bergetar)
         if (postedAlertForIdx != targetIdx && (dist <= 350f || targetIdx == 1)) {
@@ -354,14 +355,14 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
             postedAlertForIdx = targetIdx
             NotificationManagerCompat.from(this).notify(
                 currentAlertId,
-                Notif.turnAlert(this, target.instruction, body, stop, silentUpdate = false)
+                Notif.turnAlert(this, turnTitle, body, stop, silentUpdate = false)
             )
             lastNotify = now
         } else if (postedAlertForIdx == targetIdx && now - lastNotify > 900) {
             lastNotify = now
             NotificationManagerCompat.from(this).notify(
                 currentAlertId,
-                Notif.turnAlert(this, target.instruction, body, stop, silentUpdate = true)
+                Notif.turnAlert(this, turnTitle, body, stop, silentUpdate = true)
             )
         }
 
@@ -372,7 +373,7 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
             val summary = "Sisa ${fmtDist(remaining)} • ETA $eta" + (if (offRouteFlag) " • di luar rute" else "")
             NotificationManagerCompat.from(this).notify(
                 NOTIF_ID,
-                Notif.navNotification(this, "Navigasi aktif • ${target.instruction}", summary, stop)
+                Notif.navNotification(this, "Navigasi aktif • $turnTitle", summary, stop)
             )
         }
 
@@ -444,7 +445,7 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         val alertId = ALERT_BASE + (alertSeq % 60)
         NotificationManagerCompat.from(this).notify(
             alertId,
-            Notif.turnAlert(this, "Tiba di tujuan", "Perjalanan selesai. Hati-hati saat memarkir kendaraan.", stop, silentUpdate = false)
+            Notif.turnAlert(this, "⚑ Tiba di tujuan", "Perjalanan selesai. Hati-hati saat memarkir kendaraan.", stop, silentUpdate = false)
         )
         speak("Anda telah tiba di tujuan.")
         val finalState = NavUiState(

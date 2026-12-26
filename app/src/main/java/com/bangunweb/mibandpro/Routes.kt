@@ -96,6 +96,22 @@ object Routes {
         return RouteResult(points, steps, distance, duration)
     }
 
+    fun dirFor(instruction: String): String {
+        val s = instruction.lowercase(Locale.ROOT)
+        return when {
+            s.contains("tiba") -> "arrive"
+            s.contains("putar balik") -> "uturn"
+            s.contains("bundaran") -> "roundabout"
+            s.contains("tajam kiri") -> "sharp_left"
+            s.contains("tajam kanan") -> "sharp_right"
+            (s.contains("agak") || s.contains("sedikit")) && s.contains("kiri") -> "slight_left"
+            (s.contains("agak") || s.contains("sedikit")) && s.contains("kanan") -> "slight_right"
+            s.contains("kiri") -> "left"
+            s.contains("kanan") -> "right"
+            else -> "straight"
+        }
+    }
+
     fun arrowFor(instruction: String): String {
         val s = instruction.lowercase(Locale.ROOT)
         return when {
