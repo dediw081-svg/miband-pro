@@ -20,6 +20,11 @@ class ToolsFragment : Fragment() {
     private lateinit var goalValue: TextView
     private lateinit var waterGoalValue: TextView
     private lateinit var bodyValue: TextView
+    private lateinit var watchStatus: TextView
+    private lateinit var watchAllowBtn: MaterialButton
+    private lateinit var watchOpenBtn: MaterialButton
+
+    private val watchListener: (WatchLinkStatus) -> Unit = { st -> renderWatch(st) }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
@@ -152,14 +157,47 @@ class ToolsFragment : Fragment() {
         hcCol.addView(openBtn, olp)
         col.addView(hcCard)
 
+        // Watch map
+        val (wCard, wCol) = ctx.card("PETA DI MI BAND 9")
+        watchStatus = ctx.title("Memeriksa koneksi jam...", 15f)
+        wCol.addView(watchStatus)
+        wCol.addView(ctx.label(
+            "Peta, garis rute, dan petunjuk belokan tampil di layar Mi Band 9 saat navigasi. Pasang aplikasi jam sekali di awal:",
+            12f
+        ).apply {
+            setPadding(0, ctx.dp(6), 0, ctx.dp(8))
+        })
+        wCol.addView(ctx.label(
+            "1. Tekan Simpan file jam (.rpk).\n" +
+                "2. Buka Mi Fitness → Perangkat → Aplikasi jam → Pasang aplikasi pihak ketiga, lalu pilih MiBandPro-watch.rpk di folder Download.\n" +
+                "3. Kembali ke sini, tekan Buka peta di jam.",
+            12f, R.color.text_primary
+        ).apply {
+            setPadding(0, 0, 0, ctx.dp(10))
+        })
+        watchAllowBtn = ctx.button("Izinkan akses", false) { VelaInterconnect.requestPermission() }
+        watchAllowBtn.visibility = View.GONE
+        val alp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        alp.topMargin = ctx.dp(6)
+        wCol.addView(watchAllowBtn, alp)
+        val saveWatchBtn = ctx.button("Simpan file jam (.rpk)", false) { exportWatchApp() }
+        val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        slp.topMargin = ctx.dp(6)
+        wCol.addView(saveWatchBtn, slp)
+        watchOpenBtn = ctx.button("Buka peta di jam", true) { VelaInterconnect.openWatchApp() }
+        val olp2 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        olp2.topMargin = ctx.dp(6)
+        wCol.addView(watchOpenBtn, olp2)
+        col.addView(wCard)
+
         // How to
         val (howCard, howCol) = ctx.card("CARA MENAMPILKAN NAVIGASI DI MI BAND 9")
         val steps = listOf(
             "1. Pasang Mi Fitness, sambungkan Mi Band 9, lalu aktifkan \"Notifikasi aplikasi\" dan \"Bangunkan layar\" untuk MiBand Pro.",
-            "2. Di tab Peta, cari tujuan atau tahan peta, lalu tekan Hitung Rute.",
-            "3. Tekan Mulai Navigasi: HP membuka layar peta navigasi yang mengikuti posisi Anda, lengkap dengan panah belokan, sisa jarak, dan perkiraan tiba.",
-            "4. Di Mi Band 9 muncul petunjuk belokan (nama jalan, jarak, laluan berikutnya) dan jam bergetar setiap ada belokan baru.",
-            "5. Unduh area peta lebih dulu (tombol Unduh Area). Rute terakhir juga tersimpan sehingga bisa dipakai tanpa internet.",
+            "2. Di kartu Peta di Mi Band 9, simpan dan pasang aplikasi jam (.rpk), lalu tekan Buka peta di jam.",
+            "3. Di tab Peta, cari tujuan atau tahan peta, lalu tekan Hitung Rute.",
+            "4. Tekan Mulai Navigasi: HP membuka layar peta navigasi yang mengikuti posisi Anda, dan Mi Band 9 menampilkan peta, garis rute, serta petunjuk belokan.",
+            "5. Unduh area peta lebih dulu (tombol Unduh Area) dan biarkan Mi Fitness tetap berjalan agar peta di jam tetap terkirim.",
             "6. Untuk data langkah, tidur, dan detak jantung: aktifkan sinkron Health Connect di Mi Fitness."
         )
         steps.forEach { s ->
@@ -176,6 +214,74 @@ class ToolsFragment : Fragment() {
         super.onResume()
         renderReminder()
         renderValues()
+        VelaInterconnect.init(requireContext().applicationContext)
+        VelaInterconnect.addListener(watchListener)
+        VelaInterconnect.refresh()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        VelaInterconnect.removeListener(watchListener)
+    }
+
+    private fun renderWatch(st: WatchLinkStatus) {
+        if (!isAdded || view == null) return
+        watchStatus.text = st.message
+        watchStatus.setTextColor(requireContext().getColor(if (st.ready) R.color.primary else R.color.text_primary))
+        watchAllowBtn.visibility = if (st.needPermission) View.VISIBLE else View.GONE
+    }
+
+    private fun exportWatchApp() {
+        val ctx = requireContext()
+        val name = "MiBandPro-watch.rpk"
+        val saved = try {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val resolver = ctx.contentResolver
+                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                resolver.openOutputStream(uri)?.use { out ->
+                    ctx.assets.open(name).use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } else {
+                val dir = ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
+                if (!dir.exists()) dir.mkdirs()
+                java.io.File(dir, name).outputStream().use { out ->
+                    ctx.assets.open(name).use { it.copyTo(out) }
+                }
+                true
+            }
+        } catch (e: Exception) {
+            false
+        }
+        if (!saved) {
+            Toast.makeText(ctx, "Gagal menyimpan file jam. Coba lagi.", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(ctx, "File jam disimpan di folder Download/$name", Toast.LENGTH_LONG).show()
+        openMiFitness(ctx)
+    }
+
+    private fun openMiFitness(ctx: android.content.Context) {
+        for (pkg in listOf("com.xiaomi.wearable", "com.mi.health")) {
+            try {
+                val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                return
+            } catch (e: Exception) {
+                // coba paket lain
+            }
+        }
+        Toast.makeText(ctx, "Buka Mi Fitness manual, lalu pilih file di folder Download.", Toast.LENGTH_LONG).show()
     }
 
     private fun renderReminder() {

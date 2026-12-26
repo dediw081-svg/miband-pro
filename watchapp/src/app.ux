@@ -1,0 +1,10 @@
+<script>
+export default {
+  onCreate() {
+    console.log('MiBand Pro watch app created')
+  },
+  onDestroy() {
+    console.log('MiBand Pro watch app destroyed')
+  }
+}
+</script>

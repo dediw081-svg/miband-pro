@@ -6,3 +6,8 @@ local.properties
 .idea/
 *.apk
 *.keystore
+signing/
+watchapp/node_modules/
+watchapp/build/
+watchapp/dist/
+watchapp/sign/

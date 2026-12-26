@@ -9,8 +9,10 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationManagerCompat
 import org.json.JSONArray
@@ -46,6 +48,19 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
     private var offRouteFlag = false
     private val spokenTargets = mutableSetOf<Int>()
 
+    private lateinit var watchRenderer: WatchMapRenderer
+    private var watchThread: HandlerThread? = null
+    private var watchHandler: Handler? = null
+    private var lastWatchState: NavUiState? = null
+    private var lastWatchKey = ""
+    private var lastTurnKey = ""
+    private var lastWatchStateAt = 0L
+    private var lastFrameRequestAt = 0L
+    private var watchRenderBusy = false
+    private var watchSeq = 0
+    private var watchFinalSent = false
+    private var destroyed = false
+
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             handleLocation(location)
@@ -61,6 +76,79 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         Notif.ensureChannels(this)
         lm = getSystemService(LOCATION_SERVICE) as LocationManager
         tts = TextToSpeech(this, this)
+        watchRenderer = WatchMapRenderer()
+        val ht = HandlerThread("watch-map")
+        ht.start()
+        watchThread = ht
+        watchHandler = Handler(ht.looper)
+        VelaInterconnect.init(this)
+        VelaInterconnect.onWatchReady = { onWatchReady() }
+        VelaInterconnect.onFrameDone = { ok ->
+            mainHandler.post {
+                val s = lastWatchState
+                if (ok && s != null && s.active && VelaInterconnect.isReady()) {
+                    requestWatchFrame(s, force = false)
+                }
+            }
+        }
+        VelaInterconnect.refresh()
+    }
+
+    private fun onWatchReady() {
+        lastWatchKey = ""
+        val s = lastWatchState ?: NavState.state
+        if (s.active) {
+            pushWatch(s, force = true)
+        } else {
+            watchSeq += 1
+            VelaInterconnect.sendState(s, watchSeq)
+        }
+    }
+
+    private fun pushWatch(s: NavUiState, force: Boolean = false) {
+        lastWatchState = s
+        if (!VelaInterconnect.isReady()) return
+        val now = SystemClock.uptimeMillis()
+        val key = "${s.active}|${s.arrived}|${s.instruction}|${s.nextInstruction}|${s.offRoute}|" +
+            "${(s.distToTurnM / 10f).toInt()}|${(s.remainingM / 10.0).toInt()}|${(s.remainingSec / 5.0).toInt()}"
+        if (force || key != lastWatchKey || now - lastWatchStateAt >= 900L) {
+            lastWatchKey = key
+            lastWatchStateAt = now
+            val turnKey = "${s.active}|${s.arrived}|${s.instruction}|${s.nextInstruction}"
+            // Jam bergetar hanya saat instruksi belokan berubah, bukan setiap update jarak.
+            if (force || turnKey != lastTurnKey) {
+                lastTurnKey = turnKey
+                watchSeq = (watchSeq + 1).coerceAtLeast(1)
+            }
+            VelaInterconnect.sendState(s, watchSeq)
+        }
+        if (s.active && (s.lat != 0.0 || s.lon != 0.0)) {
+            requestWatchFrame(s, force)
+        }
+    }
+
+    private fun requestWatchFrame(s: NavUiState, force: Boolean) {
+        if (!VelaInterconnect.isReady() || !s.active) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastFrameRequestAt < 950L) return
+        if (watchRenderBusy) return
+        val handler = watchHandler ?: return
+        watchRenderBusy = true
+        lastFrameRequestAt = now
+        val snapshot = s
+        handler.post {
+            val jpeg = if (destroyed) null else try {
+                watchRenderer.render(snapshot)
+            } catch (e: Throwable) {
+                null
+            }
+            mainHandler.post {
+                watchRenderBusy = false
+                if (!destroyed && jpeg != null && VelaInterconnect.isReady()) {
+                    VelaInterconnect.sendFrame(jpeg)
+                }
+            }
+        }
     }
 
     override fun onInit(status: Int) {
@@ -109,25 +197,29 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         currentAlertId = 0
         postedAlertForIdx = -1
         spokenTargets.clear()
+        watchFinalSent = false
+        lastWatchKey = ""
+        lastTurnKey = ""
+        VelaInterconnect.clearPendingFrames()
         val startText = if (steps.isNotEmpty()) "${steps[0].instruction} • ${fmtDist(totalDist)}" else "Menyiapkan rute..."
         startForeground(
             NOTIF_ID,
             Notif.navNotification(this, "Navigasi aktif", startText, stopPi())
         )
-        NavState.update(
-            NavUiState(
-                active = true,
-                instruction = steps.getOrNull(1)?.instruction ?: steps.getOrNull(0)?.instruction.orEmpty(),
-                distToTurnM = 0f,
-                nextInstruction = steps.getOrNull(2)?.instruction.orEmpty(),
-                remainingM = totalDist,
-                remainingSec = totalDur,
-                mode = mode,
-                steps = steps,
-                targetIdx = targetIdx,
-                points = points.map { it.latitude to it.longitude }
-            )
+        val initial = NavUiState(
+            active = true,
+            instruction = steps.getOrNull(1)?.instruction ?: steps.getOrNull(0)?.instruction.orEmpty(),
+            distToTurnM = 0f,
+            nextInstruction = steps.getOrNull(2)?.instruction.orEmpty(),
+            remainingM = totalDist,
+            remainingSec = totalDur,
+            mode = mode,
+            steps = steps,
+            targetIdx = targetIdx,
+            points = points.map { it.latitude to it.longitude }
         )
+        NavState.update(initial)
+        pushWatch(initial, force = true)
         if (!started) {
             started = true
             startUpdates()
@@ -289,25 +381,25 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
             speak("${target.instruction}. $distText.")
         }
 
-        NavState.update(
-            NavUiState(
-                active = true,
-                arrived = false,
-                instruction = target.instruction,
-                distToTurnM = dist,
-                nextInstruction = nextInstruction,
-                remainingM = remaining,
-                remainingSec = remainingSec,
-                speedKmh = speedKmh,
-                lat = loc.latitude,
-                lon = loc.longitude,
-                offRoute = offRouteFlag,
-                mode = mode,
-                steps = steps,
-                targetIdx = targetIdx,
-                points = points.map { it.latitude to it.longitude }
-            )
+        val newState = NavUiState(
+            active = true,
+            arrived = false,
+            instruction = target.instruction,
+            distToTurnM = dist,
+            nextInstruction = nextInstruction,
+            remainingM = remaining,
+            remainingSec = remainingSec,
+            speedKmh = speedKmh,
+            lat = loc.latitude,
+            lon = loc.longitude,
+            offRoute = offRouteFlag,
+            mode = mode,
+            steps = steps,
+            targetIdx = targetIdx,
+            points = points.map { it.latitude to it.longitude }
         )
+        NavState.update(newState)
+        pushWatch(newState)
     }
 
     private fun reroute(loc: Location) {
@@ -355,16 +447,23 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
             Notif.turnAlert(this, "Tiba di tujuan", "Perjalanan selesai. Hati-hati saat memarkir kendaraan.", stop, silentUpdate = false)
         )
         speak("Anda telah tiba di tujuan.")
-        NavState.update(
-            NavUiState(
-                active = false,
-                arrived = true,
-                instruction = "Tiba di tujuan",
-                remainingM = 0.0,
-                remainingSec = 0.0,
-                mode = mode
-            )
+        val finalState = NavUiState(
+            active = false,
+            arrived = true,
+            instruction = "Tiba di tujuan",
+            remainingM = 0.0,
+            remainingSec = 0.0,
+            mode = mode
         )
+        NavState.update(finalState)
+        lastWatchState = finalState
+        watchFinalSent = true
+        lastTurnKey = ""
+        VelaInterconnect.clearPendingFrames()
+        if (VelaInterconnect.isReady()) {
+            watchSeq += 1
+            VelaInterconnect.sendState(finalState, watchSeq)
+        }
         try {
             lm.removeUpdates(listener)
         } catch (e: Exception) {
@@ -383,9 +482,15 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
         }
         if (currentAlertId != 0) NotificationManagerCompat.from(this).cancel(currentAlertId)
         NotificationManagerCompat.from(this).cancel(NOTIF_ID)
-        NavState.update(
-            NavUiState(active = false, arrived = false, mode = mode)
-        )
+        val finalState = NavUiState(active = false, arrived = false, mode = mode)
+        NavState.update(finalState)
+        lastWatchState = finalState
+        watchFinalSent = true
+        VelaInterconnect.clearPendingFrames()
+        if (VelaInterconnect.isReady()) {
+            watchSeq += 1
+            VelaInterconnect.sendState(finalState, watchSeq)
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -400,12 +505,27 @@ class NavigationService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        destroyed = true
         started = false
         try {
             lm.removeUpdates(listener)
         } catch (e: Exception) {
             // ignore
         }
+        if (!watchFinalSent && VelaInterconnect.isReady()) {
+            watchSeq += 1
+            VelaInterconnect.sendState(NavUiState(active = false, arrived = false, mode = mode), watchSeq)
+        }
+        VelaInterconnect.clearPendingFrames()
+        VelaInterconnect.onWatchReady = null
+        VelaInterconnect.onFrameDone = null
+        try {
+            watchThread?.quitSafely()
+        } catch (e: Exception) {
+            // ignore
+        }
+        watchThread = null
+        watchHandler = null
         try {
             tts?.stop()
             tts?.shutdown()

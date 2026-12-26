@@ -1,0 +1,743 @@
+<template>
+  <div class="page">
+    <image class="map" if="{{ shownUri !== '' }}" src="{{ shownUri }}" oncomplete="onMapLoaded" onerror="onMapError"></image>
+
+    <div class="idle" if="{{ !navOn && !arrived }}">
+      <text class="brand">MiBand Pro</text>
+      <text class="idle-title">Peta Navigasi</text>
+      <text class="idle-hint">Mulai navigasi di HP. Peta, jarak, dan arah belokan akan muncul di sini.</text>
+      <text class="status {{ linkClass }}">{{ statusText }}</text>
+      <div class="exitbtn" @click="exitApp">
+        <text class="exitbtn-text">Tutup</text>
+      </div>
+    </div>
+
+    <div class="arrive" if="{{ arrived }}">
+      <text class="arrive-kicker">SELESAI</text>
+      <text class="arrive-title">Tiba di tujuan</text>
+      <text class="arrive-hint">Perjalanan selesai. Tekan Tutup untuk keluar.</text>
+      <div class="exitbtn" @click="exitApp">
+        <text class="exitbtn-text">Tutup</text>
+      </div>
+    </div>
+
+    <div class="topcard" if="{{ navOn }}">
+      <text class="dist {{ distClass }}">{{ distText }}</text>
+      <text class="instr">{{ instrText }}</text>
+      <text class="sub">{{ subText }}</text>
+    </div>
+
+    <text class="mapwait" if="{{ navOn && !hasMap }}">Menyiapkan peta...</text>
+
+    <div class="botcard" if="{{ navOn }}">
+      <text class="foot-left">Sisa {{ remText }}</text>
+      <text class="foot-right">Tiba {{ etaText }}</text>
+    </div>
+  </div>
+</template>
+
+<script>
+import app from '@system.app'
+import vibrator from '@system.vibrator'
+import brightness from '@system.brightness'
+import file from '@system.file'
+import link from '../../common/link.js'
+import { decodeBase64 } from '../../common/b64.js'
+
+const FILES_DIR = 'internal://files/'
+const CACHE_DIR = 'internal://cache/'
+const SHOW_TIMEOUT_MS = 3500
+const HELLO_MS = 2000
+
+function errText(data, code) {
+  let d = ''
+  try {
+    d = typeof data === 'string' ? data : JSON.stringify(data)
+  } catch (e) {
+    d = String(data)
+  }
+  return 'code ' + code + ' ' + d
+}
+
+export default {
+  private: {
+    navOn: false,
+    arrived: false,
+    hasMap: false,
+    shownUri: '',
+    distText: '...',
+    instrText: 'Lanjut lurus',
+    subText: '',
+    remText: '...',
+    etaText: '--:--',
+    distClass: 'far',
+    connected: false,
+    gotPhone: false,
+    statusText: 'Menyambungkan ke HP...',
+    linkClass: 'st-warn'
+  },
+
+  onInit() {
+    this.dead = false
+    this.visible = true
+    this.keepOn = false
+    this.primed = false
+    this.lastSeq = 0
+    this.curFrame = null
+    this.writingId = 0
+    this.lastDoneId = 0
+    this.lastDoneBytes = 0
+    this.pendingId = 0
+    this.pendingUri = ''
+    this.pendingBytes = null
+    this.prevUri = ''
+    this.triedCache = false
+    this.completeTimer = null
+    this.helloTimer = null
+    this.vibTimer = null
+
+    this.sweepFiles()
+
+    link.onLinkMessage((m) => {
+      if (!this.dead) this.onPhoneMessage(m)
+    })
+    link.onLinkState((open) => {
+      if (this.dead) return
+      this.connected = open
+      if (open) {
+        this.gotPhone = false
+        this.sendHello()
+      }
+      this.refreshStatus()
+    })
+    link.connect()
+    this.connected = link.isOpened()
+    this.refreshStatus()
+    this.scheduleHello()
+  },
+
+  onShow() {
+    if (this.dead) return
+    this.visible = true
+    this.sendHello()
+    this.scheduleHello()
+    this.syncKeepOn(this.navOn)
+  },
+
+  onHide() {
+    this.visible = false
+    this.clearTimer('helloTimer')
+    this.clearTimer('vibTimer')
+    this.syncKeepOn(false)
+    this.sendBye()
+  },
+
+  onBackPress() {
+    this.leavePage()
+  },
+
+  onDestroy() {
+    this.dead = true
+    this.clearTimer('helloTimer')
+    this.clearTimer('vibTimer')
+    this.clearTimer('completeTimer')
+    this.keepOn = false
+    this.sendBye()
+    this.syncKeepOn(false)
+    this.clearFiles()
+  },
+
+  clearTimer(name) {
+    if (this[name]) {
+      clearTimeout(this[name])
+      this[name] = null
+    }
+  },
+
+  // ---------- link ke HP ----------
+  scheduleHello() {
+    if (this.dead || this.helloTimer) return
+    this.helloTimer = setTimeout(() => {
+      this.helloTimer = null
+      if (this.dead) return
+      if (this.visible) this.sendHello()
+      this.scheduleHello()
+    }, HELLO_MS)
+  },
+
+  sendHello() {
+    if (!link.isOpened()) return
+    link.sendJson({ t: 'hi' })
+  },
+
+  sendBye() {
+    if (!link.isOpened()) return
+    link.sendJson({ t: 'bye' })
+  },
+
+  refreshStatus() {
+    this.connected = link.isOpened()
+    if (!this.connected) {
+      this.statusText = 'Menyambungkan ke HP...'
+      this.linkClass = 'st-warn'
+    } else if (this.gotPhone) {
+      this.statusText = 'Terhubung ke HP'
+      this.linkClass = 'st-ok'
+    } else {
+      this.statusText = 'Menunggu jawaban HP...'
+      this.linkClass = 'st-warn'
+    }
+  },
+
+  syncKeepOn(want) {
+    const on = !!want && this.visible && !this.dead
+    if (on === this.keepOn) return
+    this.keepOn = on
+    try {
+      brightness.setKeepScreenOn({
+        keepScreenOn: on,
+        success: function () {},
+        fail: function () {}
+      })
+    } catch (e) {
+      console.log('keep screen on error ' + e)
+    }
+  },
+
+  buzz(times) {
+    try {
+      vibrator.vibrate({ mode: 'short' })
+    } catch (e) {
+      console.log('vibrate error ' + e)
+    }
+    if (times === 2) {
+      this.clearTimer('vibTimer')
+      this.vibTimer = setTimeout(() => {
+        this.vibTimer = null
+        if (this.dead) return
+        try {
+          vibrator.vibrate({ mode: 'short' })
+        } catch (e) {
+          console.log('vibrate error ' + e)
+        }
+      }, 380)
+    }
+  },
+
+  leavePage() {
+    this.syncKeepOn(false)
+    this.sendBye()
+  },
+
+  exitApp() {
+    this.syncKeepOn(false)
+    this.sendBye()
+    this.clearFiles()
+    try {
+      app.terminate()
+    } catch (e) {
+      console.log('terminate error ' + e)
+    }
+  },
+
+  // ---------- pesan dari HP ----------
+  onPhoneMessage(m) {
+    if (!m || typeof m !== 'object') return
+    if (m.t === 's') this.applyState(m)
+    else if (m.t === 'f') this.onFrameChunk(m)
+  },
+
+  applyState(m) {
+    this.gotPhone = true
+    this.connected = true
+    const seq = typeof m.seq === 'number' ? m.seq : 0
+
+    if (m.arr === 1) {
+      if (this.primed && seq > this.lastSeq) this.buzz(2)
+      this.primed = true
+      this.lastSeq = seq
+      this.navOn = false
+      this.arrived = true
+      this.clearFiles()
+      this.syncKeepOn(false)
+      this.refreshStatus()
+      return
+    }
+
+    if (m.act !== 1) {
+      this.primed = true
+      this.lastSeq = seq
+      this.navOn = false
+      this.arrived = false
+      this.clearFiles()
+      this.syncKeepOn(false)
+      this.refreshStatus()
+      return
+    }
+
+    this.navOn = true
+    this.arrived = false
+    this.distText = typeof m.dist === 'string' && m.dist ? m.dist : '...'
+    this.instrText = typeof m.ins === 'string' && m.ins ? m.ins : 'Lanjut lurus'
+    if (m.off) this.subText = 'Di luar rute, menyusun ulang...'
+    else if (typeof m.next === 'string' && m.next) this.subText = 'Lalu: ' + m.next
+    else this.subText = ''
+    this.remText = typeof m.rem === 'string' && m.rem ? m.rem : '...'
+    this.etaText = typeof m.eta === 'string' && m.eta ? m.eta : '--:--'
+    const near = typeof m.dist === 'string' && /^[0-9]{1,3} m$/.test(m.dist)
+    this.distClass = near ? 'near' : 'far'
+
+    if (!this.primed) {
+      this.primed = true
+      this.lastSeq = seq
+    } else if (seq > this.lastSeq) {
+      this.lastSeq = seq
+      this.buzz(1)
+    } else {
+      this.lastSeq = seq
+    }
+    this.syncKeepOn(true)
+    this.refreshStatus()
+  },
+
+  // ---------- terima potongan gambar peta ----------
+  onFrameChunk(m) {
+    const id = m.id
+    const n = m.n
+    const i = m.i
+    const d = m.d
+    if (typeof id !== 'number' || typeof n !== 'number' || typeof i !== 'number' || typeof d !== 'string') return
+    if (n < 1 || n > 80 || i < 0 || i >= n || d.length > 6000) return
+
+    if (this.lastDoneId === id && (!this.curFrame || this.curFrame.id !== id)) {
+      link.sendJson({ t: 'fa', id: id, i: i })
+      if (i === n - 1) link.sendJson({ t: 'fok', id: id, n: this.lastDoneBytes })
+      return
+    }
+
+    if (this.curFrame && this.curFrame.id !== id) this.curFrame = null
+    if (!this.curFrame) {
+      const parts = []
+      for (let k = 0; k < n; k++) parts.push(null)
+      this.curFrame = { id: id, n: n, parts: parts, got: 0 }
+    }
+    const cur = this.curFrame
+    if (cur.n !== n) return
+    if (cur.parts[i] === null) {
+      cur.parts[i] = d
+      cur.got += 1
+    }
+    link.sendJson({ t: 'fa', id: id, i: i })
+    if (cur.got === n) {
+      this.curFrame = null
+      this.finishFrame(cur)
+    }
+  },
+
+  finishFrame(cur) {
+    const id = cur.id
+    let bytes = null
+    let packed = ''
+    try {
+      for (let k = 0; k < cur.n; k++) {
+        if (typeof cur.parts[k] !== 'string') throw new Error('chunk hilang')
+        packed += cur.parts[k]
+      }
+      cur.parts = null
+      bytes = decodeBase64(packed)
+    } catch (e) {
+      console.log('decode frame ' + id + ' gagal: ' + e)
+      link.sendJson({ t: 'ferr', id: id, err: 'decode' })
+      return
+    }
+    if (!bytes || bytes.length < 32) {
+      link.sendJson({ t: 'ferr', id: id, err: 'empty' })
+      return
+    }
+    if (this.writingId !== 0) {
+      link.sendJson({ t: 'ferr', id: id, err: 'busy' })
+      return
+    }
+    this.writingId = id
+    this.writeFrame(id, bytes, false)
+  },
+
+  writeFrame(id, bytes, useCache) {
+    const uri = (useCache ? CACHE_DIR : FILES_DIR) + 'map_' + id + '.jpg'
+    file.writeArrayBuffer({
+      uri: uri,
+      buffer: bytes,
+      success: () => {
+        if (this.dead || this.writingId !== id) return
+        this.writingId = 0
+        this.lastDoneId = id
+        this.lastDoneBytes = bytes.length
+        link.sendJson({ t: 'fok', id: id, n: bytes.length })
+        this.showFrame(id, uri, bytes)
+      },
+      fail: (data, code) => {
+        if (this.writingId !== id) return
+        this.writingId = 0
+        console.log('tulis frame ' + id + ' gagal: ' + errText(data, code))
+        link.sendJson({ t: 'ferr', id: id, err: useCache ? 'cachewrite' : 'write' })
+        if (useCache) this.reportShowError(uri)
+      }
+    })
+  },
+
+  showFrame(id, uri, bytes) {
+    this.pendingId = id
+    this.pendingUri = uri
+    this.pendingBytes = bytes
+    this.triedCache = false
+    this.cancelShowTimer()
+    const old = this.shownUri
+    if (old && old !== uri && old.indexOf(FILES_DIR) === 0) this.prevUri = old
+    this.shownUri = uri
+    this.completeTimer = setTimeout(() => {
+      this.completeTimer = null
+      if (!this.dead && this.pendingId === id && this.shownUri === uri) this.onMapLoaded()
+    }, SHOW_TIMEOUT_MS)
+  },
+
+  cancelShowTimer() {
+    this.clearTimer('completeTimer')
+  },
+
+  onMapLoaded() {
+    if (this.dead) return
+    if (!this.shownUri) return
+    this.cancelShowTimer()
+    this.hasMap = true
+    if (this.pendingUri && this.shownUri === this.pendingUri) {
+      const old = this.prevUri
+      this.prevUri = ''
+      this.pendingUri = ''
+      this.pendingId = 0
+      this.pendingBytes = null
+      if (old && old !== this.shownUri && old.indexOf(FILES_DIR) === 0) this.deleteFile(old)
+    }
+  },
+
+  onMapError() {
+    if (this.dead) return
+    const bad = this.shownUri
+    if (!bad) return
+    this.cancelShowTimer()
+    if (bad.indexOf(FILES_DIR) === 0 && bad === this.pendingUri && this.pendingBytes && !this.triedCache) {
+      this.triedCache = true
+      const id = this.pendingId
+      const bytes = this.pendingBytes
+      this.writingId = id
+      this.writeFrame(id, bytes, true)
+      return
+    }
+    this.reportShowError(bad)
+  },
+
+  reportShowError(bad) {
+    this.cancelShowTimer()
+    if (bad && bad !== this.prevUri) this.deleteFile(bad)
+    link.sendJson({ t: 'ferr', id: this.lastDoneId, err: 'show' })
+    this.pendingId = 0
+    this.pendingUri = ''
+    this.pendingBytes = null
+    this.triedCache = false
+    if (this.prevUri && this.prevUri !== bad) {
+      this.shownUri = this.prevUri
+      this.prevUri = ''
+      this.hasMap = true
+    } else {
+      this.shownUri = ''
+      this.prevUri = ''
+      this.hasMap = false
+      this.clearFiles()
+    }
+  },
+
+  // ---------- file peta ----------
+  deleteFile(uri) {
+    if (!uri) return
+    file.delete({
+      uri: uri,
+      fail: function (data, code) {
+        console.log('hapus ' + uri + ' gagal: ' + errText(data, code))
+      }
+    })
+  },
+
+  clearFiles() {
+    this.cancelShowTimer()
+    this.curFrame = null
+    const uris = [this.shownUri, this.pendingUri, this.prevUri]
+    for (let k = 0; k < uris.length; k++) {
+      if (uris[k] && uris[k].indexOf(FILES_DIR) === 0) this.deleteFile(uris[k])
+    }
+    this.shownUri = ''
+    this.pendingUri = ''
+    this.pendingId = 0
+    this.pendingBytes = null
+    this.prevUri = ''
+    this.hasMap = false
+  },
+
+  sweepFiles() {
+    try {
+      file.list({
+        uri: FILES_DIR,
+        success: function (data) {
+          const list = data && data.fileList ? data.fileList : []
+          for (let k = 0; k < list.length; k++) {
+            const u = list[k] && list[k].uri ? String(list[k].uri) : ''
+            const slash = u.lastIndexOf('/')
+            const name = slash >= 0 ? u.substring(slash + 1) : u
+            if (name.indexOf('map_') !== 0) continue
+            const full = u.indexOf('://') >= 0 ? u : FILES_DIR + u
+            file.delete({ uri: full, fail: function () {} })
+          }
+        },
+        fail: function (data, code) {
+          console.log('daftar file gagal: ' + errText(data, code))
+        }
+      })
+    } catch (e) {
+      console.log('sweep error ' + e)
+    }
+  }
+}
+</script>
+
+<style>
+.page {
+  width: 192px;
+  height: 490px;
+  background-color: #000000;
+}
+
+.map {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 192px;
+  height: 490px;
+}
+
+.idle,
+.arrive {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 192px;
+  height: 490px;
+  background-color: #000000;
+}
+
+.brand {
+  position: absolute;
+  left: 0px;
+  top: 86px;
+  width: 192px;
+  font-size: 12px;
+  color: #4da3ff;
+  text-align: center;
+  letter-spacing: 2px;
+}
+
+.idle-title {
+  position: absolute;
+  left: 0px;
+  top: 112px;
+  width: 192px;
+  font-size: 26px;
+  color: #ffffff;
+  text-align: center;
+}
+
+.idle-hint {
+  position: absolute;
+  left: 22px;
+  top: 162px;
+  width: 148px;
+  height: 90px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #aab2c0;
+  text-align: center;
+  lines: 5;
+  text-overflow: ellipsis;
+}
+
+.status {
+  position: absolute;
+  left: 0px;
+  top: 278px;
+  width: 192px;
+  font-size: 13px;
+  text-align: center;
+  lines: 1;
+}
+
+.st-ok {
+  color: #3ddc84;
+}
+
+.st-warn {
+  color: #ffb300;
+}
+
+.exitbtn {
+  position: absolute;
+  left: 46px;
+  top: 402px;
+  width: 100px;
+  height: 36px;
+  border-radius: 18px;
+  background-color: #23262d;
+  justify-content: center;
+  align-items: center;
+}
+
+.exitbtn-text {
+  font-size: 15px;
+  color: #ffffff;
+  text-align: center;
+}
+
+.arrive-kicker {
+  position: absolute;
+  left: 0px;
+  top: 128px;
+  width: 192px;
+  font-size: 12px;
+  color: #3ddc84;
+  text-align: center;
+  letter-spacing: 2px;
+}
+
+.arrive-title {
+  position: absolute;
+  left: 0px;
+  top: 154px;
+  width: 192px;
+  font-size: 25px;
+  color: #ffffff;
+  text-align: center;
+}
+
+.arrive-hint {
+  position: absolute;
+  left: 24px;
+  top: 206px;
+  width: 144px;
+  height: 62px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #aab2c0;
+  text-align: center;
+  lines: 3;
+  text-overflow: ellipsis;
+}
+
+.topcard {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 192px;
+  height: 108px;
+  background-color: #05070b;
+}
+
+.dist {
+  position: absolute;
+  left: 0px;
+  top: 5px;
+  width: 192px;
+  height: 36px;
+  font-size: 30px;
+  line-height: 36px;
+  text-align: center;
+  lines: 1;
+}
+
+.near {
+  color: #4ade80;
+}
+
+.far {
+  color: #4da3ff;
+}
+
+.instr {
+  position: absolute;
+  left: 8px;
+  top: 43px;
+  width: 176px;
+  height: 40px;
+  font-size: 15px;
+  line-height: 19px;
+  color: #ffffff;
+  text-align: center;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+
+.sub {
+  position: absolute;
+  left: 8px;
+  top: 85px;
+  width: 176px;
+  height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: #9aa4b2;
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.mapwait {
+  position: absolute;
+  left: 0px;
+  top: 236px;
+  width: 192px;
+  font-size: 14px;
+  color: #ffb300;
+  text-align: center;
+  lines: 1;
+}
+
+.botcard {
+  position: absolute;
+  left: 0px;
+  top: 452px;
+  width: 192px;
+  height: 38px;
+  background-color: #05070b;
+}
+
+.foot-left {
+  position: absolute;
+  left: 10px;
+  top: 0px;
+  width: 96px;
+  height: 38px;
+  font-size: 13px;
+  line-height: 38px;
+  color: #ffffff;
+  text-align: left;
+  lines: 1;
+}
+
+.foot-right {
+  position: absolute;
+  left: 98px;
+  top: 0px;
+  width: 84px;
+  height: 38px;
+  font-size: 13px;
+  line-height: 38px;
+  color: #cfd5df;
+  text-align: right;
+  lines: 1;
+}
+</style>

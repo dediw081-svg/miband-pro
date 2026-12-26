@@ -22,11 +22,22 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Siapkan kunci tanda tangan
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PROPS: ${{ secrets.SIGNING_PROPERTIES }}
+        run: |
+          mkdir -p signing
+          echo "$KEYSTORE_B64" | base64 -d > signing/release.p12
+          printf '%s' "$KEYSTORE_PROPS" > signing/keystore.properties
 
-      - name: Upload APK
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload APK dan RPK
         uses: actions/upload-artifact@v4
         with:
-          name: MiBandPro-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: MiBandPro-release
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/src/main/assets/MiBandPro-watch.rpk
